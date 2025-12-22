@@ -162,6 +162,35 @@ mod tests {
 
     use super::*;
 
+    fn check_concurrent_values(
+        server: &Server,
+        key: &str,
+        expected_values: Vec<&str>,
+        disallowed_values: Vec<&str>,
+    ) {
+        let result = server.read_entry(key);
+        let values = result.1.unwrap();
+        assert_eq!(
+            values.len(),
+            expected_values.len(),
+            "Number of concurrent values does not match"
+        );
+        for expected in expected_values {
+            assert!(
+                values.contains(&expected.to_string()),
+                "Expected value '{}' not found",
+                expected
+            );
+        }
+        for disallowed in disallowed_values {
+            assert!(
+                !values.contains(&disallowed.to_string()),
+                "Disallowed value '{}' found",
+                disallowed
+            );
+        }
+    }
+
     // vvec dominates test
     #[test]
     fn test_vvec_dominates() {
@@ -206,24 +235,10 @@ mod tests {
         dbg!("{:?}", &server);
         c1.write_entry(&mut server, "x", "10"); // should be concurrent with c3. should dominate c2.
 
-        // c1's write should be concurrent with c3 (both saw version 0) and dominate c2
-        let result = server.read_entry("x");
-        let values = result.1.unwrap();
-        assert_eq!(values.len(), 2, "Should have 2 concurrent entries");
-        assert!(
-            values.contains(&"10".to_string()),
-            "Should contain c1's value"
-        );
-        assert!(
-            values.contains(&"30".to_string()),
-            "Should contain c3's value"
-        );
-        assert!(
-            !values.contains(&"20".to_string()),
-            "c2's value should be dominated"
-        );
-
         dbg!("{:?}", &server);
+
+        // c1's write should be concurrent with c3 (both saw version 0) and dominate c2
+        check_concurrent_values(&server, "x", vec!["10", "30"], vec!["20"]);
     }
 
     #[test]
@@ -241,17 +256,7 @@ mod tests {
         c2.write_entry(&mut server, "x", "client2");
 
         // Both writes should be concurrent since they saw the same version
-        let result = server.read_entry("x");
-        let values = result.1.unwrap();
-        assert_eq!(values.len(), 2, "Should have 2 concurrent values");
-        assert!(
-            values.contains(&"client1".to_string()),
-            "Should contain client1's value"
-        );
-        assert!(
-            values.contains(&"client2".to_string()),
-            "Should contain client2's value"
-        );
+        check_concurrent_values(&server, "x", vec!["client1", "client2"], vec![]);
     }
 
     #[test]
@@ -268,17 +273,7 @@ mod tests {
         c1.write_entry(&mut server, "x", "second");
 
         // Both writes should be concurrent since they both used the same version context
-        let result = server.read_entry("x");
-        let values = result.1.unwrap();
-        assert_eq!(values.len(), 2, "Should have 2 concurrent values");
-        assert!(
-            values.contains(&"first".to_string()),
-            "Should contain first write"
-        );
-        assert!(
-            values.contains(&"second".to_string()),
-            "Should contain second write"
-        );
+        check_concurrent_values(&server, "x", vec!["first", "second"], vec![]);
     }
 
     // multiple servers, multiple clients
@@ -288,49 +283,36 @@ mod tests {
 
         const KEY: &str = "k";
 
-        let mut serverA = Server::new("serverA".to_string());
-        let mut serverB = Server::new("serverB".to_string());
+        let mut server_a = Server::new("server_a".to_string());
+        let mut server_b = Server::new("server_b".to_string());
 
         let mut client1 = Client::new();
         let mut client2 = Client::new();
         let mut client3 = Client::new();
 
-        client1.read_entry(KEY, &serverB);
-        client2.read_entry(KEY, &serverB);
+        client1.read_entry(KEY, &server_b);
+        client2.read_entry(KEY, &server_b);
 
-        client3.read_entry(KEY, &serverB);
-        client1.write_entry(&mut serverB, KEY, "v (client1)");
-        dbg!("{:?}", &serverB);
-        client2.write_entry(&mut serverB, KEY, "w (client2)");
-        dbg!("{:?}", &serverB);
-        client3.write_entry(&mut serverA, KEY, "x (client3)");
-        dbg!("{:?}", &serverA);
+        client3.read_entry(KEY, &server_b);
+        client1.write_entry(&mut server_b, KEY, "v (client1)");
+        dbg!("{:?}", &server_b);
+        client2.write_entry(&mut server_b, KEY, "w (client2)");
+        dbg!("{:?}", &server_b);
+        client3.write_entry(&mut server_a, KEY, "x (client3)");
+        dbg!("{:?}", &server_a);
 
-        let result = serverB.read_entry(KEY);
-        let values = result.1.unwrap();
-        assert_eq!(values.len(), 2, "Should have 2 concurrent entries");
-        assert!(
-            values.contains(&"v (client1)".to_string()),
-            "Should contain 'v (client1)'"
-        );
-        assert!(
-            values.contains(&"w (client2)".to_string()),
-            "Should contain 'w (client2)'"
+        check_concurrent_values(
+            &server_b,
+            KEY,
+            vec!["v (client1)", "w (client2)"],
+            vec!["x (client3)"],
         );
 
-        client1.read_entry(KEY, &serverA);
-        client1.write_entry(&mut serverA, KEY, "y (client1)");
-        dbg!("{:?}", &serverA);
+        client1.read_entry(KEY, &server_a);
+        client1.write_entry(&mut server_a, KEY, "y (client1)");
+        dbg!("{:?}", &server_a);
 
-        let result = serverA.read_entry(KEY);
-        let values = result.1.unwrap();
-        assert_eq!(values.len(), 1, "Should have 1 concurrent entries");
-        assert!(
-            values.contains(&"y (client1)".to_string()),
-            "Should contain 'y (client1)'"
-        );
-
-        // assert!(false);
+        check_concurrent_values(&server_a, KEY, vec!["y (client1)"], vec!["x (client3)"]);
     }
 
     // Test cross-server synchronization with causal ordering
@@ -364,17 +346,7 @@ mod tests {
         client_a.write_entry(&mut server1, KEY, "A2");
 
         // Server1 should only have A2 (which dominates A1)
-        let result = server1.read_entry(KEY);
-        let values = result.1.unwrap();
-        assert_eq!(values.len(), 1, "Should have 1 entry after causally ordered writes");
-        assert!(
-            values.contains(&"A2".to_string()),
-            "Should contain A2 which dominates A1"
-        );
-        assert!(
-            !values.contains(&"A1".to_string()),
-            "A1 should be dominated by A2"
-        );
+        check_concurrent_values(&server1, KEY, vec!["A2"], vec!["A1"]);
     }
 
     // Test network partition scenario with concurrent writes
@@ -400,34 +372,25 @@ mod tests {
         client3.write_entry(&mut server_west, KEY, "west_v1");
 
         // Both east writes should be concurrent
-        let east_result = server_east.read_entry(KEY);
-        let east_values = east_result.1.unwrap();
-        assert_eq!(east_values.len(), 2, "East server should have 2 concurrent values");
-        assert!(east_values.contains(&"east_v1".to_string()));
-        assert!(east_values.contains(&"east_v2".to_string()));
+        check_concurrent_values(&server_east, KEY, vec!["east_v1", "east_v2"], vec![]);
 
         // West should have its own value
-        let west_result = server_west.read_entry(KEY);
-        let west_values = west_result.1.unwrap();
-        assert_eq!(west_values.len(), 1);
-        assert!(west_values.contains(&"west_v1".to_string()));
+        check_concurrent_values(&server_west, KEY, vec!["west_v1"], vec![]);
 
         // Partition heals: client reads from both servers and reconciles
         let mut reconciler = Client::new();
         reconciler.read_entry(KEY, &server_east);
         reconciler.read_entry(KEY, &server_west);
-        
+
         // Reconciler writes merged value to east
         reconciler.write_entry(&mut server_east, KEY, "reconciled");
 
         // After reconciliation, all previous values should be dominated
-        let final_result = server_east.read_entry(KEY);
-        let final_values = final_result.1.unwrap();
-        assert_eq!(final_values.len(), 1, "After reconciliation should have 1 value");
-        assert!(final_values.contains(&"reconciled".to_string()));
-        assert!(!final_values.contains(&"east_v1".to_string()), "Old values should be dominated");
-        assert!(!final_values.contains(&"east_v2".to_string()), "Old values should be dominated");
+        check_concurrent_values(
+            &server_east,
+            KEY,
+            vec!["reconciled"],
+            vec!["east_v1", "east_v2", "west_v1"],
+        );
     }
-
-    
 }
