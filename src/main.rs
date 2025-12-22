@@ -100,17 +100,13 @@ impl Server {
             server_v_when_added: self.latest_v.clone(),
             value: value.to_string(),
         };
-        match self.data.get_mut(key) {
-            Some(versions) => {
-                // retain entries that are not dominated by the new entry
-                // An entry is dominated if the client observed it before writing
-                versions.retain(|entry| !version_context.dominates(&entry.server_v_when_added));
-                versions.push(new_entry);
-            }
-            None => {
-                self.data.insert(key.to_string(), vec![new_entry]);
-            }
-        }
+        let concurent_entries = self.data.entry(key.to_string()).or_insert_with(Vec::new);
+
+        // retain entries that are not dominated by the new entry
+        // An entry is dominated if the client observed it before writing
+        concurent_entries.retain(|entry| !version_context.dominates(&entry.server_v_when_added));
+        concurent_entries.push(new_entry);
+
         self.latest_v.increment(&self.server_id);
     }
 
@@ -122,6 +118,29 @@ impl Server {
                 .get(key)
                 .map(|versions| versions.iter().map(|entry| entry.value.clone()).collect()),
         )
+    }
+
+    fn gossip(&mut self, other: &Server) {
+        self.latest_v.update(&other.latest_v);
+        for (key, other_entries) in &other.data {
+            let entries = self.data.entry(key.clone()).or_insert_with(Vec::new);
+            for other_entry in other_entries {
+                // retain entries that are not dominated by the other entry
+                entries.retain(|entry| {
+                    !other_entry
+                        .server_v_when_added
+                        .dominates(&entry.server_v_when_added)
+                });
+                // add the other entry if it's not dominated by any existing entry
+                if !entries.iter().any(|entry| {
+                    entry
+                        .server_v_when_added
+                        .dominates(&other_entry.server_v_when_added)
+                }) {
+                    entries.push(other_entry.clone());
+                }
+            }
+        }
     }
 }
 
