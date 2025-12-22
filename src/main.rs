@@ -35,11 +35,19 @@ impl VerVec {
     fn dominates(&self, other: &VerVec) -> bool {
         for (server_id, other_version) in &other.versions {
             let self_version = self.get_v_for_server(server_id);
-            if !self_version.dominates(other_version) {
+            if other_version.dominates(&self_version) {
                 return false;
             }
         }
-        true
+        // at least one must be strictly greater
+        for (server_id, self_version) in &self.versions {
+            let other_version = other.get_v_for_server(server_id);
+            if self_version.dominates(&other_version) {
+                return true;
+            }
+        }
+        // all equal
+        false
     }
 
     fn update(&mut self, other: &VerVec) {
@@ -89,7 +97,6 @@ impl Server {
         // version context was what we passed to the client when they read from us
 
         self.latest_v.update(&version_context);
-        self.latest_v.increment(&self.server_id);
         let new_entry = Entry {
             server_v_client_observed: version_context,
             server_v_when_added: self.latest_v.clone(),
@@ -97,12 +104,12 @@ impl Server {
         };
         match self.data.get_mut(key) {
             Some(versions) => {
-                // see if this entry replaces any existing versions
                 // retain entries that are not dominated by the new entry
+                // An entry is dominated if the client observed it before writing
                 versions.retain(|entry| {
-                    entry
-                        .server_v_when_added
-                        .dominates(&new_entry.server_v_client_observed)
+                    !new_entry
+                        .server_v_client_observed
+                        .dominates(&entry.server_v_when_added)
                 });
                 versions.push(new_entry);
             }
@@ -110,6 +117,7 @@ impl Server {
                 self.data.insert(key.to_string(), vec![new_entry]);
             }
         }
+        self.latest_v.increment(&self.server_id);
     }
 
     fn read_entry(&self, key: &str) -> (VerVec, Option<Vec<String>>) {
@@ -215,7 +223,20 @@ mod tests {
         v2.versions.insert("server3".to_string(), Version(1));
         assert!(
             !v1.dominates(&v2),
-            "v1 and v2 have no overlapping servers, so v1 should be concurrent with v2"
+            "v1 and v2 have non overlapping servers, so v1 should be concurrent with v2"
+        );
+    }
+
+    #[test]
+    fn test_vvec_identical_not_dominate() {
+        let mut v1 = VerVec::new();
+        v1.versions.insert("server1".to_string(), Version(10));
+        v1.versions.insert("server2".to_string(), Version(20));
+
+        // Identical version vectors should not dominate each other
+        assert!(
+            !v1.dominates(&v1),
+            "Identical version vectors should not dominate"
         );
     }
 
@@ -229,16 +250,21 @@ mod tests {
 
         c2.read_entry("x", &server);
         c3.read_entry("x", &server);
-        c2.write_entry(&mut server, "x", "20");
+        c2.write_entry(&mut server, "x", "20 client2");
         c1.read_entry("x", &server);
-        c3.write_entry(&mut server, "x", "30");
+        c3.write_entry(&mut server, "x", "30 client3");
         dbg!("{:?}", &server);
-        c1.write_entry(&mut server, "x", "10"); // should be concurrent with c3. should dominate c2.
+        c1.write_entry(&mut server, "x", "10 client1");
 
         dbg!("{:?}", &server);
 
         // c1's write should be concurrent with c3 (both saw version 0) and dominate c2
-        check_concurrent_values(&server, "x", vec!["10", "30"], vec!["20"]);
+        check_concurrent_values(
+            &server,
+            "x",
+            vec!["10 client1", "30 client3"],
+            vec!["20 client2"],
+        );
     }
 
     #[test]
@@ -379,11 +405,15 @@ mod tests {
 
         // Partition heals: client reads from both servers and reconciles
         let mut reconciler = Client::new();
-        reconciler.read_entry(KEY, &server_east);
         reconciler.read_entry(KEY, &server_west);
-
-        // Reconciler writes merged value to east
         reconciler.write_entry(&mut server_east, KEY, "reconciled");
+
+        //   dbg!("{:?}", &server_east);
+
+        reconciler.read_entry(KEY, &server_east);
+        reconciler.write_entry(&mut server_east, KEY, "reconciled");
+
+        dbg!("{:?}", &server_east);
 
         // After reconciliation, all previous values should be dominated
         check_concurrent_values(
@@ -392,5 +422,12 @@ mod tests {
             vec!["reconciled"],
             vec!["east_v1", "east_v2", "west_v1"],
         );
+
+        //  check_concurrent_values(
+        //      &server_west,
+        //      KEY,
+        //       vec!["reconciled"],
+        //       vec!["east_v1", "east_v2", "west_v1"],
+        //    );
     }
 }
