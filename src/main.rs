@@ -332,4 +332,102 @@ mod tests {
 
         // assert!(false);
     }
+
+    // Test cross-server synchronization with causal ordering
+    #[test]
+    fn test_cross_server_causality() {
+        const KEY: &str = "data";
+
+        let mut server1 = Server::new("server1".to_string());
+        let mut server2 = Server::new("server2".to_string());
+        let mut server3 = Server::new("server3".to_string());
+
+        let mut client_a = Client::new();
+        let mut client_b = Client::new();
+        let mut client_c = Client::new();
+
+        // Client A writes to server1
+        client_a.read_entry(KEY, &server1);
+        client_a.write_entry(&mut server1, KEY, "A1");
+
+        // Client B reads from server1 (sees A1), then writes to server2
+        client_b.read_entry(KEY, &server1);
+        client_b.write_entry(&mut server2, KEY, "B1");
+
+        // Client C reads from server2 (sees B1), then writes to server3
+        client_c.read_entry(KEY, &server2);
+        client_c.write_entry(&mut server3, KEY, "C1");
+
+        // Now client A reads from server3 and writes back to server1
+        // This should dominate A1 since it causally follows it
+        client_a.read_entry(KEY, &server3);
+        client_a.write_entry(&mut server1, KEY, "A2");
+
+        // Server1 should only have A2 (which dominates A1)
+        let result = server1.read_entry(KEY);
+        let values = result.1.unwrap();
+        assert_eq!(values.len(), 1, "Should have 1 entry after causally ordered writes");
+        assert!(
+            values.contains(&"A2".to_string()),
+            "Should contain A2 which dominates A1"
+        );
+        assert!(
+            !values.contains(&"A1".to_string()),
+            "A1 should be dominated by A2"
+        );
+    }
+
+    // Test network partition scenario with concurrent writes
+    #[test]
+    fn test_network_partition_concurrent_writes() {
+        const KEY: &str = "counter";
+
+        let mut server_east = Server::new("east".to_string());
+        let mut server_west = Server::new("west".to_string());
+
+        let mut client1 = Client::new();
+        let mut client2 = Client::new();
+        let mut client3 = Client::new();
+
+        // Initial state: all clients read empty value
+        client1.read_entry(KEY, &server_east);
+        client2.read_entry(KEY, &server_east);
+        client3.read_entry(KEY, &server_west);
+
+        // Simulating partition: clients 1&2 write to east, client 3 writes to west
+        client1.write_entry(&mut server_east, KEY, "east_v1");
+        client2.write_entry(&mut server_east, KEY, "east_v2");
+        client3.write_entry(&mut server_west, KEY, "west_v1");
+
+        // Both east writes should be concurrent
+        let east_result = server_east.read_entry(KEY);
+        let east_values = east_result.1.unwrap();
+        assert_eq!(east_values.len(), 2, "East server should have 2 concurrent values");
+        assert!(east_values.contains(&"east_v1".to_string()));
+        assert!(east_values.contains(&"east_v2".to_string()));
+
+        // West should have its own value
+        let west_result = server_west.read_entry(KEY);
+        let west_values = west_result.1.unwrap();
+        assert_eq!(west_values.len(), 1);
+        assert!(west_values.contains(&"west_v1".to_string()));
+
+        // Partition heals: client reads from both servers and reconciles
+        let mut reconciler = Client::new();
+        reconciler.read_entry(KEY, &server_east);
+        reconciler.read_entry(KEY, &server_west);
+        
+        // Reconciler writes merged value to east
+        reconciler.write_entry(&mut server_east, KEY, "reconciled");
+
+        // After reconciliation, all previous values should be dominated
+        let final_result = server_east.read_entry(KEY);
+        let final_values = final_result.1.unwrap();
+        assert_eq!(final_values.len(), 1, "After reconciliation should have 1 value");
+        assert!(final_values.contains(&"reconciled".to_string()));
+        assert!(!final_values.contains(&"east_v1".to_string()), "Old values should be dominated");
+        assert!(!final_values.contains(&"east_v2".to_string()), "Old values should be dominated");
+    }
+
+    
 }
