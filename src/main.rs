@@ -70,7 +70,6 @@ impl VerVec {
 
 #[derive(Debug, Clone)]
 struct Entry {
-    server_v_client_observed: VerVec,
     server_v_when_added: VerVec,
     value: String,
 }
@@ -94,11 +93,10 @@ impl Server {
     }
 
     fn write_entry(&mut self, key: &str, version_context: VerVec, value: &str) {
-        // version context was what we passed to the client when they read from us
+        // version context was what we passed to the client when they read
 
         self.latest_v.update(&version_context);
         let new_entry = Entry {
-            server_v_client_observed: version_context,
             server_v_when_added: self.latest_v.clone(),
             value: value.to_string(),
         };
@@ -106,11 +104,7 @@ impl Server {
             Some(versions) => {
                 // retain entries that are not dominated by the new entry
                 // An entry is dominated if the client observed it before writing
-                versions.retain(|entry| {
-                    !new_entry
-                        .server_v_client_observed
-                        .dominates(&entry.server_v_when_added)
-                });
+                versions.retain(|entry| !version_context.dominates(&entry.server_v_when_added));
                 versions.push(new_entry);
             }
             None => {
@@ -265,6 +259,27 @@ mod tests {
             vec!["10 client1", "30 client3"],
             vec!["20 client2"],
         );
+    }
+
+    #[test]
+    fn test_asd() {
+        let mut server = Server::new("server1".to_string());
+        let mut c1 = Client::new();
+        let mut c2 = Client::new();
+
+        c1.read_entry("x", &server);
+        c2.read_entry("x", &server);
+
+        c1.write_entry(&mut server, "x", "value1");
+        dbg!("{:?}", &server);
+        c1.read_entry("x", &server);
+        c2.write_entry(&mut server, "x", "value2");
+        dbg!("{:?}", &server);
+        c1.write_entry(&mut server, "x", "value3");
+        dbg!("{:?}", &server);
+        //  assert!(false);
+
+        check_concurrent_values(&server, "x", vec!["value2", "value3"], vec![]);
     }
 
     #[test]
