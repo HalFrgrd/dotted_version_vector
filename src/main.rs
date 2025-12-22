@@ -1,6 +1,5 @@
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Version(u64);
@@ -90,17 +89,81 @@ impl Client {
 }
 
 fn main() {
-    let mut server = Server::new();
-    let mut c1 = Client::new();
-    let mut c2 = Client::new();
-    let mut c3 = Client::new();
+    println!("Run tests with: cargo test");
+}
 
-    c2.read_entry("x", &server);
-    c3.read_entry("x", &server);
-    c2.write_entry(&mut server, "x", "20");
-    c1.read_entry("x", &server);
-    c3.write_entry(&mut server, "x", "30");
-    dbg!("{:?}", &server);
-    c1.write_entry(&mut server, "x", "10"); // should be concurrent with c3. should dominate c2.
-    dbg!("{:?}", &server);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_concurrent_writes() {
+        let mut server = Server::new();
+        let mut c1 = Client::new();
+        let mut c2 = Client::new();
+        let mut c3 = Client::new();
+
+        c2.read_entry("x", &server);
+        c3.read_entry("x", &server);
+        c2.write_entry(&mut server, "x", "20");
+        c1.read_entry("x", &server);
+        c3.write_entry(&mut server, "x", "30");
+        dbg!("{:?}", &server);
+        c1.write_entry(&mut server, "x", "10"); // should be concurrent with c3. should dominate c2.
+        
+        // c1's write should be concurrent with c3 (both saw version 0) and dominate c2
+        let result = server.read_entry("x");
+        let values = result.1.unwrap();
+        assert_eq!(values.len(), 2, "Should have 2 concurrent entries");
+        assert!(values.contains(&"10".to_string()), "Should contain c1's value");
+        assert!(values.contains(&"30".to_string()), "Should contain c3's value");
+        assert!(!values.contains(&"20".to_string()), "c2's value should be dominated");
+        
+        dbg!("{:?}", &server);
+    }
+
+    #[test]
+    fn test_two_clients_concurrent_writes() {
+        let mut server = Server::new();
+        let mut c1 = Client::new();
+        let mut c2 = Client::new();
+
+        // Both clients read at the same time (same version)
+        c1.read_entry("x", &server);
+        c2.read_entry("x", &server);
+
+        // Both clients write with different values
+        c1.write_entry(&mut server, "x", "client1");
+        c2.write_entry(&mut server, "x", "client2");
+
+        // Both writes should be concurrent since they saw the same version
+        let result = server.read_entry("x");
+        let values = result.1.unwrap();
+        assert_eq!(values.len(), 2, "Should have 2 concurrent values");
+        assert!(values.contains(&"client1".to_string()), "Should contain client1's value");
+        assert!(values.contains(&"client2".to_string()), "Should contain client2's value");
+    }
+
+    #[test]
+    fn test_single_client_concurrent_writes() {
+        let mut server = Server::new();
+        let mut c1 = Client::new();
+
+        // Client reads once
+        c1.read_entry("x", &server);
+
+        // Client writes twice without reading in between
+        // Both writes use the same version context, so they should be concurrent
+        c1.write_entry(&mut server, "x", "first");
+        c1.write_entry(&mut server, "x", "second");
+
+        // Both writes should be concurrent since they both used the same version context
+        let result = server.read_entry("x");
+        let values = result.1.unwrap();
+        assert_eq!(values.len(), 2, "Should have 2 concurrent values");
+        assert!(values.contains(&"first".to_string()), "Should contain first write");
+        assert!(values.contains(&"second".to_string()), "Should contain second write");
+    }
+
+    
 }
