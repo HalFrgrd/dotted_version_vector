@@ -172,20 +172,20 @@ impl Server {
     }
 
     fn gossip(&mut self, other: &Server) {
+        println!(
+            "Gossip: {} hearing gossip from {}",
+            self.server_id, other.server_id
+        );
         if self.latest_v.knew_of(&other.latest_v) {
-            // if theres no new information, do nothing
             println!(
-                "Gossip: {} No new information from server {}",
+                "Gossip: {} already knew all from {}",
                 self.server_id, other.server_id
             );
             return;
         }
 
-        self.latest_v.update(&other.latest_v);
-        let mut new_writes = false;
         for (key, other_entries) in &other.data {
             let my_entries = self.data.entry(key.clone()).or_insert_with(Vec::new);
-            let mut entries_to_add = vec![];
             for other_entry in other_entries {
                 // retain entries that are not dominated by the other entry
                 my_entries.retain(|entry| {
@@ -199,42 +199,22 @@ impl Server {
                     retain
                 });
 
-                // possibly add entry to mine
-                if my_entries.iter().any(|my_entry| {
-                    other_entry
-                        .ver_when_added
-                        .is_identical(&my_entry.ver_when_added)
-                }) {
-                    // this means other_entry was originally from me
-                    continue;
-                }
+                let mut my_entries_that_knew_of_other_entry =
+                    my_entries.iter().filter(|my_entry| {
+                        my_entry.ver_client_saw.knew_of(&other_entry.ver_when_added)
+                            || my_entry
+                                .ver_when_added
+                                .is_identical(&other_entry.ver_when_added)
+                    });
 
-                let my_entries_that_knew_of_other_entry = my_entries
-                    .iter()
-                    .filter(|my_entry| my_entry.ver_client_saw.knew_of(&other_entry.ver_when_added))
-                    .collect::<Vec<_>>();
-
-                if my_entries_that_knew_of_other_entry.is_empty() {
-                    entries_to_add.push(other_entry.clone());
-                    new_writes = true;
+                if my_entries_that_knew_of_other_entry.next().is_none() {
+                    println!("Adding entry from gossip: {:?}", other_entry);
+                    println!("Current entries for key '{}': {:?}", key, my_entries);
+                    my_entries.push(other_entry.clone());
                 }
             }
-            for entry in entries_to_add {
-                print!("Adding entry from gossip: {:?}\n", entry);
-                my_entries.push(entry);
-            }
         }
-        if new_writes {
-            println!(
-                "Gossip: Server {} updated with new entries from server {}",
-                self.server_id, other.server_id
-            );
-        } else {
-            println!(
-                "Gossip: Server {} found no new entries from server {}",
-                self.server_id, other.server_id
-            );
-        }
+        self.latest_v.update(&other.latest_v);
     }
 }
 
@@ -471,12 +451,16 @@ mod tests {
         check_concurrent_values(&server_a, KEY, vec!["y (client1)"], vec!["x (client3)"]);
 
         server_a.gossip(&server_b);
-        check_concurrent_values(&server_a, KEY, vec!["y (client1)", "v (client1)", "w (client2)"], vec![]);
+        check_concurrent_values(
+            &server_a,
+            KEY,
+            vec!["y (client1)", "v (client1)", "w (client2)"],
+            vec![],
+        );
 
         client2.read_entry(KEY, &server_b);
         client2.write_entry(&mut server_a, KEY, "z (client2)");
         check_concurrent_values(&server_a, KEY, vec!["y (client1)", "z (client2)"], vec![]);
-
     }
 
     // Test cross-server synchronization with causal ordering
@@ -601,7 +585,12 @@ mod tests {
         server_b.gossip(&server_a);
 
         // Both servers should have only the final version
+        check_concurrent_values(&server_b, KEY, vec!["second_value"], vec!["first_value"]);
+
+        // Check nothing changes on further gossip
+        server_a.gossip(&server_b);
         check_concurrent_values(&server_a, KEY, vec!["second_value"], vec!["first_value"]);
+        server_b.gossip(&server_a);
         check_concurrent_values(&server_b, KEY, vec!["second_value"], vec!["first_value"]);
     }
 
@@ -621,7 +610,7 @@ mod tests {
 
         // Both clients write concurrently to different servers
         client1.write_entry(&mut server_a, KEY, "value_from_a");
-        client2.write_entry(&mut server_b, KEY, "value_from_b"); 
+        client2.write_entry(&mut server_b, KEY, "value_from_b");
         check_concurrent_values(&server_a, KEY, vec!["value_from_a"], vec![]);
         check_concurrent_values(&server_b, KEY, vec!["value_from_b"], vec![]);
 
@@ -644,7 +633,6 @@ mod tests {
         check_concurrent_values(&server_b, KEY, vec!["reconciled_value"], vec![]);
     }
 
-
     #[test]
     fn test_client_read_from_a_write_to_b() {
         const KEY: &str = "k";
@@ -653,7 +641,7 @@ mod tests {
         let mut server_b = Server::new("server_b".to_string());
 
         let mut client = Client::new();
-        
+
         // Client writes to server_a
         client.read_entry(KEY, &server_a);
         client.write_entry(&mut server_a, KEY, "value sent to a");
@@ -671,15 +659,24 @@ mod tests {
         server_a.gossip(&server_b);
         dbg!(&server_a);
 
-        check_concurrent_values(&server_a, KEY, vec!["other value in b","value sent to b"], vec![]);
-        check_concurrent_values(&server_b, KEY, vec!["other value in b","value sent to b"], vec![]);
+        check_concurrent_values(
+            &server_a,
+            KEY,
+            vec!["other value in b", "value sent to b"],
+            vec![],
+        );
+        check_concurrent_values(
+            &server_b,
+            KEY,
+            vec!["other value in b", "value sent to b"],
+            vec![],
+        );
     }
-
 
     #[test]
     fn test_dotted_vv_scenario_1() {
         // https://github.com/ricardobcl/Dotted-Version-Vectors?tab=readme-ov-file#real-world-with-riak
-        
+
         const KEY: &str = "k";
 
         let mut server = Server::new("server".to_string());
@@ -700,6 +697,28 @@ mod tests {
         client_1.write_entry(&mut server, KEY, "v5 from client 1");
         client_1.read_entry(KEY, &server);
 
-        check_concurrent_values(&server, KEY, vec!["v5 from client 1", "v5 from client 1"], vec![]);
+        check_concurrent_values(
+            &server,
+            KEY,
+            vec!["v5 from client 1", "v5 from client 1"],
+            vec![],
+        );
+    }
+
+    #[test]
+    fn test_self_gossip_no_effect() {
+        const KEY: &str = "k";
+        let mut server = Server::new("server".to_string());
+        let mut client = Client::new();
+        client.read_entry(KEY, &server);
+        client.write_entry(&mut server, KEY, "v");
+
+        let mut server_clone = Server::new("server".to_string()); // same server id
+        let mut client_clone = Client::new();
+        client_clone.read_entry(KEY, &server_clone);
+        client_clone.write_entry(&mut server_clone, KEY, "v");
+
+        server.gossip(&server_clone);
+        check_concurrent_values(&server, KEY, vec!["v"], vec![]);
     }
 }
