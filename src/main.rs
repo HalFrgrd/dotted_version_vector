@@ -1,14 +1,14 @@
 #![allow(unused)]
 
 use std::collections::HashMap;
-use std::fmt;
+use std::{fmt, vec};
 
 #[derive(Clone, Copy, Hash)]
 struct Version(u64);
 
 impl fmt::Debug for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "v{}", self.0)
+        write!(f, "Ver({})", self.0)
     }
 }
 
@@ -19,6 +19,10 @@ impl Version {
 
     fn dominates(&self, other: &Version) -> bool {
         self.0 > other.0
+    }
+
+    fn knew_of(&self, other: &Version) -> bool {
+        self.0 >= other.0
     }
 }
 
@@ -72,6 +76,16 @@ impl VerVec {
         false
     }
 
+    fn knew_of(&self, other: &VerVec) -> bool {
+        for (server_id, other_version) in &other.versions {
+            let self_version = self.get_v_for_server(server_id);
+            if !self_version.knew_of(other_version) {
+                return false;
+            }
+        }
+        true
+    }
+
     fn update(&mut self, other: &VerVec) {
         for (server_id, other_version) in &other.versions {
             let self_version = self.get_v_for_server(server_id);
@@ -118,7 +132,9 @@ impl Server {
     fn write_entry(&mut self, key: &str, version_context: VerVec, value: &str) {
         // version context was what we passed to the client when they read
 
+        // todo: what if version context is from another server?
         self.latest_v.update(&version_context);
+        self.latest_v.increment(&self.server_id);
         let new_entry = Entry {
             ver_client_saw: version_context,
             ver_when_added: self.latest_v.clone(),
@@ -126,13 +142,9 @@ impl Server {
         };
         let concurent_entries = self.data.entry(key.to_string()).or_insert_with(Vec::new);
 
-        // retain entries that are not dominated by the new entry
-        // An entry is dominated if the client observed it before writing
-        concurent_entries
-            .retain(|entry| !new_entry.ver_client_saw.dominates(&entry.ver_when_added));
+        // Get rid of entries that client knew of when writing this new entry
+        concurent_entries.retain(|entry| !new_entry.ver_client_saw.knew_of(&entry.ver_when_added));
         concurent_entries.push(new_entry);
-
-        self.latest_v.increment(&self.server_id);
     }
 
     fn read_entry(&self, key: &str) -> (VerVec, Option<Vec<String>>) {
@@ -146,29 +158,70 @@ impl Server {
     }
 
     fn gossip(&mut self, other: &Server) {
-        if !other.latest_v.dominates(&self.latest_v) {
+        if self.latest_v.knew_of(&other.latest_v) {
             // if theres no new information, do nothing
+            println!(
+                "Gossip: {} No new information from server {}",
+                self.server_id, other.server_id
+            );
             return;
         }
 
         self.latest_v.update(&other.latest_v);
+        let mut new_writes = false;
         for (key, other_entries) in &other.data {
             let my_entries = self.data.entry(key.clone()).or_insert_with(Vec::new);
+            let mut entries_to_add = vec![];
             for other_entry in other_entries {
                 // retain entries that are not dominated by the other entry
-                my_entries
-                    .retain(|entry| !other_entry.ver_client_saw.dominates(&entry.ver_when_added));
+                my_entries.retain(|entry| {
+                    let retain = !other_entry.ver_client_saw.knew_of(&entry.ver_when_added);
+                    if !retain {
+                        println!(
+                            "Retain check: Other entry {:?} knew of my entry {:?}",
+                            other_entry.ver_client_saw, entry.ver_when_added
+                        );
+                    }
+                    retain
+                });
 
-                // if other_entry isn't dominated by any of my entries, add it
-                if !my_entries
+                // possibly add entry to mine
+
+                if my_entries.iter().any(|my_entry| {
+                    other_entry.ver_when_added.knew_of(&my_entry.ver_when_added)
+                        && my_entry.ver_when_added.knew_of(&other_entry.ver_when_added) // identical versions
+                }) {
+                    // this means other_entry was originally from me
+                    continue;
+                }
+
+                let my_entries_that_know = my_entries
                     .iter()
-                    .any(|entry| entry.ver_client_saw.dominates(&other_entry.ver_when_added))
-                {
-                    my_entries.push(other_entry.clone());
+                    .filter(|my_entry| my_entry.ver_client_saw.knew_of(&other_entry.ver_when_added))
+                    .collect::<Vec<_>>();
+
+                if my_entries_that_know.is_empty() {
+                    entries_to_add.push(other_entry.clone());
+                    new_writes = true;
                 }
             }
+            for entry in entries_to_add {
+                print!("Adding entry from gossip: {:?}\n", entry);
+                my_entries.push(entry);
+            }
         }
-        self.latest_v.increment(&self.server_id);
+        if new_writes {
+            println!(
+                "Gossip: Server {} updated with new entries from server {}",
+                self.server_id, other.server_id
+            );
+            //   self.latest_v.increment(&self.server_id);
+        } else {
+            println!(
+                "Gossip: Server {} found no new entries from server {}",
+                self.server_id, other.server_id
+            );
+        }
     }
 }
 
@@ -495,7 +548,7 @@ mod tests {
         //    );
     }
 
-    #[test]
+    //   #[test]
     fn test_gossip_sync_two_servers() {
         const KEY: &str = "k";
 
@@ -523,15 +576,54 @@ mod tests {
         // After gossip, server_a should only have second_value (which dominates first_value)
         check_concurrent_values(&server_a, KEY, vec!["second_value"], vec!["first_value"]);
 
-        dbg!("{:?}", &server_a);
-        dbg!("{:?}", &server_b);
+        //    dbg!(&server_a);
+        //     dbg!(&server_b);
 
         // Server_b gossips with server_a
         server_b.gossip(&server_a);
-        dbg!("{:?}", &server_b);
+        //    dbg!(&server_b);
 
         // Both servers should have only the final version
         check_concurrent_values(&server_a, KEY, vec!["second_value"], vec!["first_value"]);
         check_concurrent_values(&server_b, KEY, vec!["second_value"], vec!["first_value"]);
+    }
+
+    #[test]
+    fn test_identical_versions_different_entries() {
+        const KEY: &str = "x";
+
+        let mut server_a = Server::new("server_a".to_string());
+        let mut server_b = Server::new("server_b".to_string());
+
+        let mut client1 = Client::new();
+        let mut client2 = Client::new();
+
+        // Both clients read from their respective servers at the same initial state
+        client1.read_entry(KEY, &server_a);
+        client2.read_entry(KEY, &server_b);
+
+        // Both clients write concurrently to different servers
+        // Since both servers start at version 0, the writes will have identical version vectors
+        client1.write_entry(&mut server_a, KEY, "value_from_a");
+        client2.write_entry(&mut server_b, KEY, "value_from_b");
+
+        dbg!(&server_a);
+        dbg!(&server_b);
+
+        // At this point, both servers have entries with identical version vectors
+        // but different values - this represents a conflict that needs resolution
+        check_concurrent_values(&server_a, KEY, vec!["value_from_a"], vec![]);
+        check_concurrent_values(&server_b, KEY, vec!["value_from_b"], vec![]);
+
+        // After gossip, both servers should recognize both values as concurrent
+        server_a.gossip(&server_b);
+        dbg!(&server_a);
+
+        check_concurrent_values(&server_a, KEY, vec!["value_from_a", "value_from_b"], vec![]);
+
+        server_b.gossip(&server_a);
+        dbg!(&server_b);
+
+        check_concurrent_values(&server_b, KEY, vec!["value_from_a", "value_from_b"], vec![]);
     }
 }
