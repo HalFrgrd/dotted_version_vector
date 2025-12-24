@@ -6,6 +6,8 @@ use std::{fmt, vec};
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 struct Version(u64);
 
+type ServerId = String;
+
 impl fmt::Debug for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Ver({})", self.0)
@@ -29,7 +31,7 @@ impl Version {
 #[derive(Clone)]
 struct VerVec {
     // map from server id to latest known version of that server
-    versions: HashMap<String, Version>,
+    versions: HashMap<ServerId, Version>,
 }
 
 impl fmt::Debug for VerVec {
@@ -115,19 +117,43 @@ impl VerVec {
 #[derive(Debug, Clone)]
 struct Entry {
     ver_client_saw: VerVec,
-    ver_when_added: VerVec,
+    dot: (ServerId, Version),
     value: String,
+}
+
+impl Entry {
+    fn knew_of(&self, other: &Entry) -> bool {
+        self.ver_client_saw.get_v_for_server(&other.dot.0).knew_of(&other.dot.1)
+    }
+
+    fn is_identical(&self, other: &Entry) -> bool {
+        // This should be sufficient to identify the same write
+        // Each dot is globally unique
+        if self.dot == other.dot {
+            assert!(
+                self.ver_client_saw.is_identical(&other.ver_client_saw),
+                "Entries with same dot have different ver_client_saw"
+            );
+
+            assert!(
+                self.value == other.value,
+                "Entries with same dot have different values"
+            );
+        }
+
+        self.dot == other.dot
+    }
 }
 
 #[derive(Debug)]
 struct Server {
-    server_id: String,
+    server_id: ServerId,
     latest_v: VerVec,
     data: HashMap<String, Vec<Entry>>,
 }
 
 impl Server {
-    fn new(server_id: String) -> Self {
+    fn new(server_id: ServerId) -> Self {
         let mut vvec = VerVec::new();
         vvec.versions.insert(server_id.clone(), Version(0));
         Server {
@@ -151,13 +177,13 @@ impl Server {
         self.latest_v.increment(&self.server_id);
         let new_entry = Entry {
             ver_client_saw: version_context,
-            ver_when_added: self.latest_v.clone(),
+            dot: (self.server_id.clone(), self.latest_v.get_v_for_server(&self.server_id)),
             value: value.to_string(),
         };
         let concurent_entries = self.data.entry(key.to_string()).or_insert_with(Vec::new);
 
         // Get rid of entries that client knew of when writing this new entry
-        concurent_entries.retain(|entry| !new_entry.ver_client_saw.knew_of(&entry.ver_when_added));
+        concurent_entries.retain(|entry| !new_entry.knew_of(&entry));
         concurent_entries.push(new_entry);
     }
 
@@ -172,15 +198,7 @@ impl Server {
     }
 
     fn gossip(&mut self, other: &Server) {
-        println!(
-            "Gossip: {} hearing gossip from {}",
-            self.server_id, other.server_id
-        );
         if self.latest_v.knew_of(&other.latest_v) {
-            println!(
-                "Gossip: {} already knew all from {}",
-                self.server_id, other.server_id
-            );
             return;
         }
 
@@ -188,28 +206,16 @@ impl Server {
             let my_entries = self.data.entry(key.clone()).or_insert_with(Vec::new);
             for other_entry in other_entries {
                 // retain entries that are not dominated by the other entry
-                my_entries.retain(|entry| {
-                    let retain = !other_entry.ver_client_saw.knew_of(&entry.ver_when_added);
-                    if !retain {
-                        println!(
-                            "Retain check: Other entry {:?} knew of my entry {:?}",
-                            other_entry.ver_client_saw, entry.ver_when_added
-                        );
-                    }
-                    retain
-                });
+                my_entries
+                    .retain(|entry| !other_entry.knew_of(&entry));
 
                 let mut my_entries_that_knew_of_other_entry =
                     my_entries.iter().filter(|my_entry| {
-                        my_entry.ver_client_saw.knew_of(&other_entry.ver_when_added)
-                            || my_entry
-                                .ver_when_added
-                                .is_identical(&other_entry.ver_when_added)
+                        my_entry.knew_of(&other_entry)
+                            || my_entry.is_identical(&other_entry) // TODO: is this needed?
                     });
 
                 if my_entries_that_knew_of_other_entry.next().is_none() {
-                    println!("Adding entry from gossip: {:?}", other_entry);
-                    println!("Current entries for key '{}': {:?}", key, my_entries);
                     my_entries.push(other_entry.clone());
                 }
             }
@@ -406,7 +412,9 @@ mod tests {
         // Client writes twice without reading in between
         // Both writes use the same version context, so they should be concurrent
         c1.write_entry(&mut server, "x", "first");
+        dbg!(&server);
         c1.write_entry(&mut server, "x", "second");
+        dbg!(&server);
 
         // Both writes should be concurrent since they both used the same version context
         check_concurrent_values(&server, "x", vec!["first", "second"], vec![]);
