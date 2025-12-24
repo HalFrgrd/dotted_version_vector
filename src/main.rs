@@ -56,31 +56,13 @@ impl VerVec {
         }
     }
 
-    fn get_v_for_server(&self, server_id: &str) -> Version {
+    fn get_server_ver(&self, server_id: &str) -> Version {
         *self.versions.get(server_id).unwrap_or(&Version(0))
-    }
-
-    fn dominates(&self, other: &VerVec) -> bool {
-        for (server_id, other_version) in &other.versions {
-            let self_version = self.get_v_for_server(server_id);
-            if other_version.dominates(&self_version) {
-                return false;
-            }
-        }
-        // at least one must be strictly greater
-        for (server_id, self_version) in &self.versions {
-            let other_version = other.get_v_for_server(server_id);
-            if self_version.dominates(&other_version) {
-                return true;
-            }
-        }
-        // all equal
-        false
     }
 
     fn knew_of(&self, other: &VerVec) -> bool {
         for (server_id, other_version) in &other.versions {
-            let self_version = self.get_v_for_server(server_id);
+            let self_version = self.get_server_ver(server_id);
             if !self_version.knew_of(other_version) {
                 return false;
             }
@@ -89,16 +71,12 @@ impl VerVec {
     }
 
     fn is_identical(&self, other: &VerVec) -> bool {
-        self.versions.len() == other.versions.len()
-            && self
-                .versions
-                .iter()
-                .all(|(server_id, version)| other.versions.get(server_id) == Some(version))
+        self.versions == other.versions
     }
 
     fn update(&mut self, other: &VerVec) {
         for (server_id, other_version) in &other.versions {
-            let self_version = self.get_v_for_server(server_id);
+            let self_version = self.get_server_ver(server_id);
             if other_version.dominates(&self_version) {
                 self.versions.insert(server_id.clone(), *other_version);
             }
@@ -123,12 +101,15 @@ struct Entry {
 
 impl Entry {
     fn knew_of(&self, other: &Entry) -> bool {
-        self.ver_client_saw.get_v_for_server(&other.dot.0).knew_of(&other.dot.1)
+        self.ver_client_saw
+            .get_server_ver(&other.dot.0)
+            .knew_of(&other.dot.1)
     }
 
     fn is_identical(&self, other: &Entry) -> bool {
-        // This should be sufficient to identify the same write
+        // Comparing dots should be sufficient to identify the same write
         // Each dot is globally unique
+
         if self.dot == other.dot {
             assert!(
                 self.ver_client_saw.is_identical(&other.ver_client_saw),
@@ -177,14 +158,31 @@ impl Server {
         self.latest_v.increment(&self.server_id);
         let new_entry = Entry {
             ver_client_saw: version_context,
-            dot: (self.server_id.clone(), self.latest_v.get_v_for_server(&self.server_id)),
+            dot: (
+                self.server_id.clone(),
+                self.latest_v.get_server_ver(&self.server_id),
+            ),
             value: value.to_string(),
         };
         let concurent_entries = self.data.entry(key.to_string()).or_insert_with(Vec::new);
 
-        // Get rid of entries that client knew of when writing this new entry
-        concurent_entries.retain(|entry| !new_entry.knew_of(&entry));
-        concurent_entries.push(new_entry);
+        Self::combine(concurent_entries, &vec![new_entry]);
+    }
+
+    fn combine(a: &mut Vec<Entry>, b: &Vec<Entry>) {
+        // Add entries from b into a, removing dominated entries
+        for new_entry in b {
+            // retain entries that are not dominated by the other entry
+            a.retain(|entry| !new_entry.knew_of(&entry));
+
+            let mut entries_that_knew_of_new_entry = a.iter().filter(|my_entry| {
+                my_entry.knew_of(&new_entry) || my_entry.is_identical(&new_entry) // TODO: is this needed?
+            });
+
+            if entries_that_knew_of_new_entry.next().is_none() {
+                a.push(new_entry.clone());
+            }
+        }
     }
 
     fn read_entry(&self, key: &str) -> (VerVec, Option<Vec<String>>) {
@@ -199,26 +197,12 @@ impl Server {
 
     fn gossip(&mut self, other: &Server) {
         if self.latest_v.knew_of(&other.latest_v) {
+            // optimization, not strictly necessary
             return;
         }
-
         for (key, other_entries) in &other.data {
             let my_entries = self.data.entry(key.clone()).or_insert_with(Vec::new);
-            for other_entry in other_entries {
-                // retain entries that are not dominated by the other entry
-                my_entries
-                    .retain(|entry| !other_entry.knew_of(&entry));
-
-                let mut my_entries_that_knew_of_other_entry =
-                    my_entries.iter().filter(|my_entry| {
-                        my_entry.knew_of(&other_entry)
-                            || my_entry.is_identical(&other_entry) // TODO: is this needed?
-                    });
-
-                if my_entries_that_knew_of_other_entry.next().is_none() {
-                    my_entries.push(other_entry.clone());
-                }
-            }
+            Self::combine(my_entries, other_entries);
         }
         self.latest_v.update(&other.latest_v);
     }
@@ -294,48 +278,7 @@ mod tests {
         }
     }
 
-    // vvec dominates test
-    #[test]
-    fn test_vvec_dominates() {
-        let mut v1 = VerVec::new();
-        v1.versions.insert("server1".to_string(), Version(20));
-        v1.versions.insert("server2".to_string(), Version(20));
-
-        let mut v2 = VerVec::new();
-        v2.versions.insert("server1".to_string(), Version(1));
-        v2.versions.insert("server2".to_string(), Version(1));
-        assert!(v1.dominates(&v2), "v1 should dominate v2");
-    }
-
-    #[test]
-    fn test_vvec_dominates_non_overlapping() {
-        let mut v1 = VerVec::new();
-        v1.versions.insert("server1".to_string(), Version(20));
-        v1.versions.insert("server2".to_string(), Version(20));
-
-        let mut v2 = VerVec::new();
-        v2.versions.insert("server2".to_string(), Version(1));
-        v2.versions.insert("server3".to_string(), Version(1));
-        assert!(
-            !v1.dominates(&v2),
-            "v1 and v2 have non overlapping servers, so v1 should be concurrent with v2"
-        );
-    }
-
-    #[test]
-    fn test_vvec_identical_not_dominate() {
-        let mut v1 = VerVec::new();
-        v1.versions.insert("server1".to_string(), Version(10));
-        v1.versions.insert("server2".to_string(), Version(20));
-
-        // Identical version vectors should not dominate each other
-        assert!(
-            !v1.dominates(&v1),
-            "Identical version vectors should not dominate"
-        );
-    }
-
-    // singke server, multiple clients writing concurrently
+    // single server, multiple clients writing concurrently
     #[test]
     fn test_concurrent_writes() {
         let mut server = Server::new("server1".to_string());
@@ -378,7 +321,6 @@ mod tests {
         dbg!("{:?}", &server);
         c1.write_entry(&mut server, "x", "value3");
         dbg!("{:?}", &server);
-        //  assert!(false);
 
         check_concurrent_values(&server, "x", vec!["value2", "value3"], vec![]);
     }
@@ -474,7 +416,7 @@ mod tests {
     // Test cross-server synchronization with causal ordering
     #[test]
     fn test_cross_server_causality() {
-        const KEY: &str = "data";
+        const KEY: &str = "k";
 
         let mut server1 = Server::new("server1".to_string());
         let mut server2 = Server::new("server2".to_string());
