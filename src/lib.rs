@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::{fmt, vec};
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
-struct Version(u64);
+pub struct Version(u64);
 
-type ServerId = String;
+pub type ServerId = String;
 
 impl fmt::Debug for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -29,7 +29,7 @@ impl Version {
 }
 
 #[derive(Clone)]
-struct VerVec {
+pub struct VerVec {
     // map from server id to latest known version of that server
     versions: HashMap<ServerId, Version>,
 }
@@ -50,7 +50,7 @@ impl fmt::Debug for VerVec {
 }
 
 impl VerVec {
-    fn new() -> Self {
+    pub fn new() -> Self {
         VerVec {
             versions: HashMap::new(),
         }
@@ -93,7 +93,7 @@ impl VerVec {
 }
 
 #[derive(Debug, Clone)]
-struct Entry {
+pub struct Entry {
     ver_client_saw: VerVec,
     dot: (ServerId, Version),
     value: String,
@@ -127,14 +127,14 @@ impl Entry {
 }
 
 #[derive(Debug)]
-struct Server {
+pub struct Server {
     server_id: ServerId,
     latest_v: VerVec,
     data: HashMap<String, Vec<Entry>>,
 }
 
 impl Server {
-    fn new(server_id: ServerId) -> Self {
+    pub fn new(server_id: ServerId) -> Self {
         let mut vvec = VerVec::new();
         vvec.versions.insert(server_id.clone(), Version(0));
         Server {
@@ -144,7 +144,7 @@ impl Server {
         }
     }
 
-    fn write_entry(&mut self, key: &str, version_context: VerVec, value: &str) {
+    pub fn write_entry(&mut self, key: &str, version_context: VerVec, value: &str) {
         // version context was what we passed to the client when they read
 
         if !self.latest_v.knew_of(&version_context) {
@@ -185,7 +185,7 @@ impl Server {
         }
     }
 
-    fn read_entry(&self, key: &str) -> (VerVec, Option<Vec<String>>) {
+    pub fn read_entry(&self, key: &str) -> (VerVec, Option<Vec<String>>) {
         // return version context and all concurrent values
         (
             self.latest_v.clone(),
@@ -195,7 +195,7 @@ impl Server {
         )
     }
 
-    fn gossip(&mut self, other: &Server) {
+    pub fn gossip(&mut self, other: &Server) {
         if self.latest_v.knew_of(&other.latest_v) {
             // optimization, not strictly necessary
             return;
@@ -208,24 +208,24 @@ impl Server {
     }
 }
 
-struct Client {
+pub struct Client {
     last_seen_version: Option<VerVec>,
 }
 
 impl Client {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Client {
             last_seen_version: None,
         }
     }
 
-    fn read_entry(&mut self, key: &str, server: &Server) -> Option<Vec<String>> {
+    pub fn read_entry(&mut self, key: &str, server: &Server) -> Option<Vec<String>> {
         let (latest_v, values) = server.read_entry(key);
         self.last_seen_version = Some(latest_v);
         values
     }
 
-    fn write_entry(&mut self, server: &mut Server, key: &str, value: &str) {
+    pub fn write_entry(&mut self, server: &mut Server, key: &str, value: &str) {
         server.write_entry(
             key,
             self.last_seen_version
@@ -235,10 +235,6 @@ impl Client {
             value,
         );
     }
-}
-
-fn main() {
-    println!("Run tests with: cargo test");
 }
 
 #[cfg(test)]
@@ -450,7 +446,7 @@ mod tests {
     // Test network partition scenario with concurrent writes
     #[test]
     fn test_network_partition_concurrent_writes() {
-        const KEY: &str = "counter";
+        const KEY: &str = "k";
 
         let mut server_east = Server::new("east".to_string());
         let mut server_west = Server::new("west".to_string());
@@ -501,6 +497,21 @@ mod tests {
         //       vec!["reconciled"],
         //       vec!["east_v1", "east_v2", "west_v1"],
         //    );
+    }
+
+    #[test]
+    fn test_different_keys() {
+        const KEY1: &str = "k1";
+        const KEY2: &str = "k2";
+
+        let mut server_a = Server::new("server_a".to_string());
+        let mut server_b = Server::new("server_b".to_string());
+
+        let mut client1 = Client::new();
+        let mut client2 = Client::new();
+
+        client1.read_entry(KEY1, )
+
     }
 
     #[test]
