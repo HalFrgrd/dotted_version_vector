@@ -499,20 +499,6 @@ mod tests {
         //    );
     }
 
-    #[test]
-    fn test_different_keys() {
-        const KEY1: &str = "k1";
-        const KEY2: &str = "k2";
-
-        let mut server_a = Server::new("server_a".to_string());
-        let mut server_b = Server::new("server_b".to_string());
-
-        let mut client1 = Client::new();
-        let mut client2 = Client::new();
-
-        client1.read_entry(KEY1, )
-
-    }
 
     #[test]
     fn test_gossip_sync_two_servers() {
