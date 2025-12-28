@@ -113,8 +113,11 @@ struct Dot {
 }
 
 impl Dot {
-    fn new (server_id: ServerId) -> Self {
-        Dot { server_id, version: Version(0) }
+    fn new(server_id: ServerId) -> Self {
+        Dot {
+            server_id,
+            version: Version(0),
+        }
     }
 }
 
@@ -134,14 +137,14 @@ impl Siblings {
     }
 
     fn discard(&mut self, version_context: &VerVec) {
-        self.entries.retain(|(dot, _)| {
-            !version_context.knew_of_dot(dot)
-        });
+        self.entries
+            .retain(|(dot, _)| !version_context.knew_of_dot(dot));
         self.top_vector.update(version_context);
     }
 
     fn add_entry(&mut self, dot: Dot, value: String) {
-        self.top_vector.strictly_update_server(&dot.server_id, dot.version);
+        self.top_vector
+            .strictly_update_server(&dot.server_id, dot.version);
         self.entries.push((dot, value));
     }
 
@@ -151,7 +154,11 @@ impl Siblings {
 
         // retain entries that are not dominated by the other entry
         self.entries.retain(|(self_dot, _)| {
-            !other.top_vector.knew_of_dot(&self_dot) || other.entries.iter().any(|(other_dot, _)| other_dot == self_dot)
+            !other.top_vector.knew_of_dot(&self_dot)
+                || other
+                    .entries
+                    .iter()
+                    .any(|(other_dot, _)| other_dot == self_dot)
         });
 
         // Consider adding entries from the other sibling set
@@ -183,9 +190,12 @@ impl Server {
     }
 
     pub fn write_entry(&mut self, key: &str, version_context: VerVec, value: &str) {
-        let concurrent_entries = self.data.entry(key.to_string()).or_insert_with(Siblings::new);
+        let concurrent_entries = self
+            .data
+            .entry(key.to_string())
+            .or_insert_with(Siblings::new);
         concurrent_entries.discard(&version_context);
-        
+
         self.latest_version.increment();
         let new_dot = Dot {
             server_id: self.server_id.clone(),
@@ -199,7 +209,13 @@ impl Server {
         let data = self.data.get(key);
         (
             data.map_or(VerVec::new(), |siblings| siblings.top_vector.clone()),
-            data.map_or(Vec::new(), |siblings| siblings.entries.iter().map(|(_, value)| value.clone()).collect())
+            data.map_or(Vec::new(), |siblings| {
+                siblings
+                    .entries
+                    .iter()
+                    .map(|(_, value)| value.clone())
+                    .collect()
+            }),
         )
     }
 
@@ -303,8 +319,6 @@ mod tests {
             vec!["20 client2"],
         );
     }
-
-    
 
     #[test]
     fn test_asd() {
@@ -504,7 +518,6 @@ mod tests {
         //       vec!["east_v1", "east_v2", "west_v1"],
         //    );
     }
-
 
     #[test]
     fn test_gossip_sync_two_servers() {
