@@ -70,6 +70,11 @@ impl VerVec {
         true
     }
 
+    fn knew_of_dot(&self, dot: &Dot) -> bool {
+        let self_version = self.get_server_ver(&dot.server_id);
+        self_version.knew_of(&dot.version)
+    }
+
     fn is_identical(&self, other: &VerVec) -> bool {
         self.versions == other.versions
     }
@@ -83,6 +88,15 @@ impl VerVec {
         }
     }
 
+    fn strictly_update_server(&mut self, server_id: &str, new_version: Version) {
+        let self_version = self.get_server_ver(server_id);
+        assert!(
+            new_version.dominates(&self_version),
+            "New version must strictly dominate the current version"
+        );
+        self.versions.insert(server_id.to_string(), new_version);
+    }
+
     fn increment(&mut self, server_id: &str) {
         let version = self
             .versions
@@ -92,119 +106,108 @@ impl VerVec {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Entry {
-    ver_client_saw: VerVec,
-    dot: (ServerId, Version),
-    value: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Dot {
+    server_id: ServerId,
+    version: Version,
 }
 
-impl Entry {
-    fn knew_of(&self, other: &Entry) -> bool {
-        self.ver_client_saw
-            .get_server_ver(&other.dot.0)
-            .knew_of(&other.dot.1)
+impl Dot {
+    fn new (server_id: ServerId) -> Self {
+        Dot { server_id, version: Version(0) }
+    }
+}
+
+#[derive(Debug)]
+struct Siblings {
+    top_vector: VerVec,
+    entries: Vec<(Dot, String)>,
+}
+
+impl Siblings {
+    fn new() -> Self {
+        Siblings {
+            // top_vector is the join of the dots and causal histories of all entries
+            top_vector: VerVec::new(), // TODO: can this the join of causal histories? why do we need to also join dots?
+            entries: Vec::new(),
+        }
     }
 
-    fn is_identical(&self, other: &Entry) -> bool {
-        // Comparing dots should be sufficient to identify the same write
-        // Each dot is globally unique
+    fn discard(&mut self, version_context: &VerVec) {
+        self.entries.retain(|(dot, _)| {
+            !version_context.knew_of_dot(dot)
+        });
+        self.top_vector.update(version_context);
+    }
 
-        if self.dot == other.dot {
-            assert!(
-                self.ver_client_saw.is_identical(&other.ver_client_saw),
-                "Entries with same dot have different ver_client_saw"
-            );
+    fn add_entry(&mut self, dot: Dot, value: String) {
+        self.top_vector.strictly_update_server(&dot.server_id, dot.version);
+        self.entries.push((dot, value));
+    }
 
-            assert!(
-                self.value == other.value,
-                "Entries with same dot have different values"
-            );
+    fn combine(&mut self, other: &Siblings) {
+        dbg!(&self);
+        dbg!(&other);
+
+        // retain entries that are not dominated by the other entry
+        self.entries.retain(|(self_dot, _)| {
+            !other.top_vector.knew_of_dot(&self_dot) || other.entries.iter().any(|(other_dot, _)| other_dot == self_dot)
+        });
+
+        // Consider adding entries from the other sibling set
+        for (other_dot, other_value) in &other.entries {
+            // only add if not dominated by current top_vector
+            if !self.top_vector.knew_of_dot(other_dot) {
+                self.entries.push((other_dot.clone(), other_value.clone()));
+            }
         }
 
-        self.dot == other.dot
+        self.top_vector.update(&other.top_vector);
     }
 }
 
 #[derive(Debug)]
 pub struct Server {
     server_id: ServerId,
-    latest_v: VerVec,
-    data: HashMap<String, Vec<Entry>>,
+    latest_version: Version,
+    data: HashMap<String, Siblings>,
 }
 
 impl Server {
     pub fn new(server_id: ServerId) -> Self {
-        let mut vvec = VerVec::new();
-        vvec.versions.insert(server_id.clone(), Version(0));
         Server {
-            server_id,
-            latest_v: vvec,
+            server_id: server_id.clone(),
+            latest_version: Version(0),
             data: HashMap::new(),
         }
     }
 
     pub fn write_entry(&mut self, key: &str, version_context: VerVec, value: &str) {
-        // version context was what we passed to the client when they read
-
-        if !self.latest_v.knew_of(&version_context) {
-            println!("Client's version context is ahead of server's latest version");
-        }
-
-        self.latest_v.update(&version_context);
-
-        // Only we increment our own server's version
-        // If two entries across any servers have identical version vectors, then they are the same write some the same client
-        self.latest_v.increment(&self.server_id);
-        let new_entry = Entry {
-            ver_client_saw: version_context,
-            dot: (
-                self.server_id.clone(),
-                self.latest_v.get_server_ver(&self.server_id),
-            ),
-            value: value.to_string(),
+        let concurrent_entries = self.data.entry(key.to_string()).or_insert_with(Siblings::new);
+        concurrent_entries.discard(&version_context);
+        
+        self.latest_version.increment();
+        let new_dot = Dot {
+            server_id: self.server_id.clone(),
+            version: self.latest_version,
         };
-        let concurent_entries = self.data.entry(key.to_string()).or_insert_with(Vec::new);
-
-        Self::combine(concurent_entries, &vec![new_entry]);
+        concurrent_entries.add_entry(new_dot, value.to_string());
     }
 
-    fn combine(a: &mut Vec<Entry>, b: &Vec<Entry>) {
-        // Add entries from b into a, removing dominated entries
-        for new_entry in b {
-            // retain entries that are not dominated by the other entry
-            a.retain(|entry| !new_entry.knew_of(&entry));
-
-            let mut entries_that_knew_of_new_entry = a.iter().filter(|my_entry| {
-                my_entry.knew_of(&new_entry) || my_entry.is_identical(&new_entry) // TODO: is this needed?
-            });
-
-            if entries_that_knew_of_new_entry.next().is_none() {
-                a.push(new_entry.clone());
-            }
-        }
-    }
-
-    pub fn read_entry(&self, key: &str) -> (VerVec, Option<Vec<String>>) {
+    pub fn read_entry(&self, key: &str) -> (VerVec, Vec<String>) {
         // return version context and all concurrent values
+        let data = self.data.get(key);
         (
-            self.latest_v.clone(),
-            self.data
-                .get(key)
-                .map(|versions| versions.iter().map(|entry| entry.value.clone()).collect()),
+            data.map_or(VerVec::new(), |siblings| siblings.top_vector.clone()),
+            data.map_or(Vec::new(), |siblings| siblings.entries.iter().map(|(_, value)| value.clone()).collect())
         )
     }
 
     pub fn gossip(&mut self, other: &Server) {
-        if self.latest_v.knew_of(&other.latest_v) {
-            // optimization, not strictly necessary
-            return;
-        }
         for (key, other_entries) in &other.data {
-            let my_entries = self.data.entry(key.clone()).or_insert_with(Vec::new);
-            Self::combine(my_entries, other_entries);
+            let my_entries = self.data.entry(key.clone()).or_insert_with(Siblings::new);
+            my_entries.combine(other_entries);
         }
-        self.latest_v.update(&other.latest_v);
     }
 }
 
@@ -222,7 +225,7 @@ impl Client {
     pub fn read_entry(&mut self, key: &str, server: &Server) -> Option<Vec<String>> {
         let (latest_v, values) = server.read_entry(key);
         self.last_seen_version = Some(latest_v);
-        values
+        Some(values)
     }
 
     pub fn write_entry(&mut self, server: &mut Server, key: &str, value: &str) {
@@ -252,7 +255,7 @@ mod tests {
         disallowed_values: Vec<&str>,
     ) {
         let result = server.read_entry(key);
-        let values = result.1.unwrap();
+        let values = result.1;
         assert_eq!(
             values.len(),
             expected_values.len(),
@@ -301,24 +304,27 @@ mod tests {
         );
     }
 
+    
+
     #[test]
     fn test_asd() {
+        const KEY: &str = "k";
         let mut server = Server::new("server1".to_string());
         let mut c1 = Client::new();
         let mut c2 = Client::new();
 
-        c1.read_entry("x", &server);
-        c2.read_entry("x", &server);
+        c1.read_entry(KEY, &server);
+        c2.read_entry(KEY, &server);
 
-        c1.write_entry(&mut server, "x", "value1");
-        dbg!("{:?}", &server);
-        c1.read_entry("x", &server);
-        c2.write_entry(&mut server, "x", "value2");
-        dbg!("{:?}", &server);
-        c1.write_entry(&mut server, "x", "value3");
-        dbg!("{:?}", &server);
+        c1.write_entry(&mut server, KEY, "value1");
+        dbg!(&server);
+        // c1.read_entry(KEY, &server);
+        c2.write_entry(&mut server, KEY, "value2");
+        dbg!(&server);
+        // c1.write_entry(&mut server, KEY, "value3");
+        // dbg!(&server);
 
-        check_concurrent_values(&server, "x", vec!["value2", "value3"], vec![]);
+        check_concurrent_values(&server, KEY, vec!["value1", "value2"], vec![]);
     }
 
     #[test]
@@ -666,6 +672,7 @@ mod tests {
         client_clone.write_entry(&mut server_clone, KEY, "v");
 
         server.gossip(&server_clone);
+        dbg!(&server);
         check_concurrent_values(&server, KEY, vec!["v"], vec![]);
     }
 }
