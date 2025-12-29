@@ -5,8 +5,8 @@ mod dotted_vv;
 mod dotted_vv_sets;
 
 pub use common::{VerVec, Version};
-pub use dotted_vv::Server;
-// pub use dotted_vv_sets::Server;
+// pub use dotted_vv::Server;
+pub use dotted_vv_sets::Server;
 
 pub type ServerId = String;
 pub type Value = String;

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::common::{Dot, VerVec, Version};
 use crate::{ServerId, Value};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Siblings {
     top_vector: VerVec,
     entries: Vec<(Dot, Value)>,
@@ -38,16 +38,15 @@ impl Siblings {
     }
 
     pub fn combine(&mut self, other: &Siblings) {
-        dbg!(&self);
-        dbg!(&other);
-
-        // retain entries that are not dominated by a sibling in the other set
+        // Get rid of entries that happened before a sibling in the other set
+        // Important thing to note about dotted version vector sets: we can't tell which sibling
+        // knew of the entry we are throwing out. With dotted version vectors, we can.
         self.entries.retain(|(self_dot, _)| {
             !other.top_vector.knew_of_dot(&self_dot)
                 || other
                     .entries
                     .iter()
-                    .any(|(other_dot, _)| other_dot == self_dot)
+                    .any(|(other_dot, _)| other_dot == self_dot) // Can probably be optimized
         });
 
         // Consider adding entries from the other sibling set
@@ -89,16 +88,13 @@ impl Server {
 
     pub fn read_entry(&self, key: &str) -> (VerVec, Vec<Value>) {
         // return version context and all concurrent values
-        let data = self.data.get(key);
+        let data = self.data.get(key).cloned().unwrap_or_else(Siblings::new);
         (
-            data.map_or(VerVec::new(), |siblings| siblings.top_vector.clone()),
-            data.map_or(Vec::new(), |siblings| {
-                siblings
-                    .entries
-                    .iter()
-                    .map(|(_, value)| value.clone())
-                    .collect()
-            }),
+            data.top_vector,
+            data.entries
+                .iter()
+                .map(|(_, value)| value.clone())
+                .collect(),
         )
     }
 
