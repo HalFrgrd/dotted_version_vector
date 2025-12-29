@@ -36,6 +36,10 @@ impl Dot {
     pub fn new(server_id: ServerId, version: Version) -> Self {
         Dot { server_id, version }
     }
+
+    pub fn increment(&mut self) {
+        self.version.increment();
+    }
 }
 
 #[derive(Clone)]

@@ -19,8 +19,10 @@ impl Siblings {
     }
 
     fn discard(&mut self, version_context: &VerVec) {
-        self.entries
-            .retain(|(dot, _)| !version_context.knew_of_dot(dot));
+        // if version_context knew of a dot, then someone must have read the entry (or some entry descended from it)
+        // then written a new value.
+        // What if the client read some other entry for another key, that had a dot after this entry.
+        self.entries.retain(|(dot, _)| !version_context.knew_of_dot(dot));
         self.top_vector.update(version_context);
     }
 
@@ -34,7 +36,7 @@ impl Siblings {
         dbg!(&self);
         dbg!(&other);
 
-        // retain entries that are not dominated by the other entry
+        // retain entries that are not dominated by a sibling in the other set
         self.entries.retain(|(self_dot, _)| {
             !other.top_vector.knew_of_dot(&self_dot)
                 || other
@@ -57,16 +59,14 @@ impl Siblings {
 
 #[derive(Debug)]
 pub struct Server {
-    server_id: ServerId,
-    latest_version: Version,
+    latest_dot: Dot,
     data: HashMap<String, Siblings>,
 }
 
 impl Server {
     pub fn new(server_id: ServerId) -> Self {
         Server {
-            server_id: server_id.clone(),
-            latest_version: Version(0),
+            latest_dot: Dot::new(server_id, Version(0)),
             data: HashMap::new(),
         }
     }
@@ -78,9 +78,8 @@ impl Server {
             .or_insert_with(Siblings::new);
         concurrent_entries.discard(&version_context);
 
-        self.latest_version.increment();
-        let new_dot = Dot::new(self.server_id.clone(), self.latest_version);
-        concurrent_entries.add_entry(new_dot, value.to_string());
+        self.latest_dot.increment();
+        concurrent_entries.add_entry(self.latest_dot.clone(), value.to_string());
     }
 
     pub fn read_entry(&self, key: &str) -> (VerVec, Vec<String>) {

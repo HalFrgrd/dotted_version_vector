@@ -5,8 +5,8 @@ mod dotted_vv;
 mod dotted_vv_sets;
 
 pub use common::{VerVec, Version};
-// pub use dotted_vv::Server;
-pub use dotted_vv_sets::Server;
+pub use dotted_vv::Server;
+// pub use dotted_vv_sets::Server;
 
 pub type ServerId = String;
 
@@ -432,5 +432,42 @@ mod tests {
         server.gossip(&server_clone);
         dbg!(&server);
         check_concurrent_values(&server, KEY, vec!["v"]);
+    }
+
+    #[test]
+    fn test_multi_key_operations() {
+        const KEY1: &str = "k1";
+        const KEY2: &str = "k2";
+
+        let mut server = Server::new("server".to_string());
+
+        // write to key1 once
+        {
+            let mut client_temp = Client::new();
+            client_temp.read_entry(KEY1, &server);
+            client_temp.write_entry(&mut server, KEY1, "initial value");
+        }
+
+        // write to key2 a couple of times
+        {
+            let mut client_temp = Client::new();
+            client_temp.read_entry(KEY2, &server);
+            client_temp.write_entry(&mut server, KEY2, "value A");
+            client_temp.read_entry(KEY2, &server);
+            client_temp.write_entry(&mut server, KEY2, "value B");
+        }
+        // check_concurrent_values(&server, KEY2, vec!["value B"]); // not the point of this test
+
+        // Read key2 then write to key1
+        {
+            let mut client_temp = Client::new();
+            client_temp.read_entry(KEY2, &server);
+            // client_temp.read_entry(KEY1, &server); // skip the read from key1
+            client_temp.write_entry(&mut server, KEY1, "value C");
+        }
+        // the client didnt read from key1. So should the write to key1 be concurrent with the initial write?
+        check_concurrent_values(&server, KEY1, vec!["value C"]);
+        // the altnerative to expect is:
+        // check_concurrent_values(&server, KEY1, vec!["initial value", "value C"]);
     }
 }
