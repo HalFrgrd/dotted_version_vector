@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
-use crate::ServerId;
 use crate::common::{Dot, VerVec, Version};
+use crate::{ServerId, Value};
 
 #[derive(Debug, Clone)]
 struct Entry {
     ver_client_saw: VerVec,
     dot: Dot,
-    value: String,
+    value: Value,
 }
 
 impl Entry {
@@ -54,7 +54,7 @@ impl Server {
         }
     }
 
-    pub fn write_entry(&mut self, key: &str, version_context: VerVec, value: &str) {
+    pub fn write_entry(&mut self, key: &str, version_context: VerVec, value: &Value) {
         // version context was what we passed to the client when they read
 
         if !self.latest_v.knew_of(&version_context) {
@@ -72,7 +72,7 @@ impl Server {
                 self.server_id.clone(),
                 self.latest_v.get_server_ver(&self.server_id),
             ),
-            value: value.to_string(),
+            value: value.clone(),
         };
         let concurent_entries = self.data.entry(key.to_string()).or_insert_with(Vec::new);
 
@@ -95,7 +95,7 @@ impl Server {
         }
     }
 
-    pub fn read_entry(&self, key: &str) -> (VerVec, Vec<String>) {
+    pub fn read_entry(&self, key: &str) -> (VerVec, Vec<Value>) {
         // return version context and all concurrent values
         (
             self.latest_v.clone(),

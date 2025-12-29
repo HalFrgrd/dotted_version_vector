@@ -1,19 +1,22 @@
 use std::collections::HashMap;
 
-use crate::ServerId;
 use crate::common::{Dot, VerVec, Version};
+use crate::{ServerId, Value};
 
 #[derive(Debug)]
 struct Siblings {
     top_vector: VerVec,
-    entries: Vec<(Dot, String)>,
+    entries: Vec<(Dot, Value)>,
 }
 
 impl Siblings {
     fn new() -> Self {
         Siblings {
             // top_vector is the join of the dots and causal histories of all entries
-            top_vector: VerVec::new(), // TODO: can this the join of causal histories? why do we need to also join dots?
+            // can this the just join of causal histories? why do we need to also join dots?
+            // If we didn't include dots, what context do we send to a client wanting to read the entries and update them?
+            // We would need to send the dots to indicate the causal context of the entries.
+            top_vector: VerVec::new(),
             entries: Vec::new(),
         }
     }
@@ -21,12 +24,14 @@ impl Siblings {
     fn discard(&mut self, version_context: &VerVec) {
         // if version_context knew of a dot, then someone must have read the entry (or some entry descended from it)
         // then written a new value.
-        // What if the client read some other entry for another key, that had a dot after this entry.
-        self.entries.retain(|(dot, _)| !version_context.knew_of_dot(dot));
+        // What if the client read some other entry for another key, that had a dot after this entry?
+        // The implementation as such would consider the write to replace the entry. See test_multi_key_operations
+        self.entries
+            .retain(|(dot, _)| !version_context.knew_of_dot(dot));
         self.top_vector.update(version_context);
     }
 
-    pub fn add_entry(&mut self, dot: Dot, value: String) {
+    pub fn add_entry(&mut self, dot: Dot, value: Value) {
         self.top_vector
             .strictly_update_server(&dot.server_id, dot.version);
         self.entries.push((dot, value));
@@ -71,7 +76,7 @@ impl Server {
         }
     }
 
-    pub fn write_entry(&mut self, key: &str, version_context: VerVec, value: &str) {
+    pub fn write_entry(&mut self, key: &str, version_context: VerVec, value: &Value) {
         let concurrent_entries = self
             .data
             .entry(key.to_string())
@@ -79,10 +84,10 @@ impl Server {
         concurrent_entries.discard(&version_context);
 
         self.latest_dot.increment();
-        concurrent_entries.add_entry(self.latest_dot.clone(), value.to_string());
+        concurrent_entries.add_entry(self.latest_dot.clone(), value.clone());
     }
 
-    pub fn read_entry(&self, key: &str) -> (VerVec, Vec<String>) {
+    pub fn read_entry(&self, key: &str) -> (VerVec, Vec<Value>) {
         // return version context and all concurrent values
         let data = self.data.get(key);
         (

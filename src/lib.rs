@@ -9,6 +9,7 @@ pub use dotted_vv::Server;
 // pub use dotted_vv_sets::Server;
 
 pub type ServerId = String;
+pub type Value = String;
 
 pub struct Client {
     last_seen_version: Option<VerVec>,
@@ -21,7 +22,7 @@ impl Client {
         }
     }
 
-    pub fn read_entry(&mut self, key: &str, server: &Server) -> Vec<String> {
+    pub fn read_entry(&mut self, key: &str, server: &Server) -> Vec<Value> {
         let (latest_v, values) = server.read_entry(key);
         self.last_seen_version = Some(latest_v);
         values
@@ -34,7 +35,7 @@ impl Client {
                 .as_ref()
                 .expect("should have read before writing")
                 .clone(),
-            value,
+            &value.to_string(),
         );
     }
 }
@@ -57,7 +58,7 @@ mod tests {
             v
         };
         let sorted_expected = {
-            let mut v: Vec<String> = expected_values.iter().map(|s| s.to_string()).collect();
+            let mut v: Vec<Value> = expected_values.iter().map(|s| s.to_string()).collect();
             v.sort();
             v
         };
@@ -469,5 +470,9 @@ mod tests {
         check_concurrent_values(&server, KEY1, vec!["value C"]);
         // the altnerative to expect is:
         // check_concurrent_values(&server, KEY1, vec!["initial value", "value C"]);
+
+        // https://inria.hal.science/hal-01287733v1/document touches on it:
+        // As we do not aim to track the causality between different keys [...] all data structures
+        // in servers all data structures in servers that we will describe are per key.
     }
 }
