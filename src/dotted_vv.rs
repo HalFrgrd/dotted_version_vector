@@ -1,20 +1,18 @@
 use std::collections::HashMap;
 
-use crate::common::{Dot, VerVec, Version};
 use crate::ServerId;
+use crate::common::{Dot, VerVec, Version};
 
 #[derive(Debug, Clone)]
 pub struct Entry {
     ver_client_saw: VerVec,
-    dot: (ServerId, Version),
+    dot: Dot,
     value: String,
 }
 
 impl Entry {
     fn knew_of(&self, other: &Entry) -> bool {
-        self.ver_client_saw
-            .get_server_ver(&other.dot.0)
-            .knew_of(&other.dot.1)
+        self.ver_client_saw.knew_of_dot(&other.dot)
     }
 
     fn is_identical(&self, other: &Entry) -> bool {
@@ -69,7 +67,7 @@ impl Server {
         self.latest_v.increment(&self.server_id);
         let new_entry = Entry {
             ver_client_saw: version_context,
-            dot: (
+            dot: Dot::new(
                 self.server_id.clone(),
                 self.latest_v.get_server_ver(&self.server_id),
             ),

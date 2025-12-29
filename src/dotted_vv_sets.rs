@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use crate::common::{Dot, VerVec, Version};
 use crate::ServerId;
+use crate::common::{Dot, VerVec, Version};
 
 #[derive(Debug)]
 pub(crate) struct Siblings {
@@ -79,10 +79,7 @@ impl Server {
         concurrent_entries.discard(&version_context);
 
         self.latest_version.increment();
-        let new_dot = Dot {
-            server_id: self.server_id.clone(),
-            version: self.latest_version,
-        };
+        let new_dot = Dot::new(self.server_id.clone(), self.latest_version);
         concurrent_entries.add_entry(new_dot, value.to_string());
     }
 

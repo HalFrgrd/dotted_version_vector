@@ -33,11 +33,8 @@ pub(crate) struct Dot {
 }
 
 impl Dot {
-    pub(crate) fn new(server_id: ServerId) -> Self {
-        Dot {
-            server_id,
-            version: Version(0),
-        }
+    pub(crate) fn new(server_id: ServerId, version: Version) -> Self {
+        Dot { server_id, version }
     }
 }
 
