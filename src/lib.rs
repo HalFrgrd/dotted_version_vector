@@ -5,8 +5,8 @@ mod dotted_vv;
 mod dotted_vv_sets;
 
 pub use common::{VerVec, Version};
-pub use dotted_vv::Server;
-// pub use dotted_vv_sets::Server;
+// pub use dotted_vv::Server;
+pub use dotted_vv_sets::Server;
 
 pub type ServerId = String;
 
@@ -21,10 +21,10 @@ impl Client {
         }
     }
 
-    pub fn read_entry(&mut self, key: &str, server: &Server) -> Option<Vec<String>> {
+    pub fn read_entry(&mut self, key: &str, server: &Server) -> Vec<String> {
         let (latest_v, values) = server.read_entry(key);
         self.last_seen_version = Some(latest_v);
-        Some(values)
+        values
     }
 
     pub fn write_entry(&mut self, server: &mut Server, key: &str, value: &str) {
@@ -47,33 +47,26 @@ mod tests {
 
     fn test_gossip() {}
 
-    fn check_concurrent_values(
-        server: &Server,
-        key: &str,
-        expected_values: Vec<&str>,
-        disallowed_values: Vec<&str>,
-    ) {
+    fn check_concurrent_values(server: &Server, key: &str, expected_values: Vec<&str>) {
         let result = server.read_entry(key);
         let values = result.1;
-        assert_eq!(
-            values.len(),
-            expected_values.len(),
-            "Number of concurrent values does not match"
+
+        let sorted_values = {
+            let mut v = values.clone();
+            v.sort();
+            v
+        };
+        let sorted_expected = {
+            let mut v: Vec<String> = expected_values.iter().map(|s| s.to_string()).collect();
+            v.sort();
+            v
+        };
+        assert!(
+            sorted_values == sorted_expected,
+            "mismatched values: expected {:?}, got {:?}",
+            expected_values,
+            values
         );
-        for expected in expected_values {
-            assert!(
-                values.contains(&expected.to_string()),
-                "Expected value '{}' not found",
-                expected
-            );
-        }
-        for disallowed in disallowed_values {
-            assert!(
-                !values.contains(&disallowed.to_string()),
-                "Disallowed value '{}' found",
-                disallowed
-            );
-        }
     }
 
     // single server, multiple clients writing concurrently
@@ -95,12 +88,7 @@ mod tests {
         dbg!("{:?}", &server);
 
         // c1's write should be concurrent with c3 (both saw version 0) and dominate c2
-        check_concurrent_values(
-            &server,
-            "x",
-            vec!["10 client1", "30 client3"],
-            vec!["20 client2"],
-        );
+        check_concurrent_values(&server, "x", vec!["10 client1", "30 client3"]);
     }
 
     #[test]
@@ -121,7 +109,7 @@ mod tests {
         // c1.write_entry(&mut server, KEY, "value3");
         // dbg!(&server);
 
-        check_concurrent_values(&server, KEY, vec!["value1", "value2"], vec![]);
+        check_concurrent_values(&server, KEY, vec!["value1", "value2"]);
     }
 
     #[test]
@@ -139,7 +127,7 @@ mod tests {
         c2.write_entry(&mut server, "x", "client2");
 
         // Both writes should be concurrent since they saw the same version
-        check_concurrent_values(&server, "x", vec!["client1", "client2"], vec![]);
+        check_concurrent_values(&server, "x", vec!["client1", "client2"]);
     }
 
     #[test]
@@ -158,7 +146,7 @@ mod tests {
         dbg!(&server);
 
         // Both writes should be concurrent since they both used the same version context
-        check_concurrent_values(&server, "x", vec!["first", "second"], vec![]);
+        check_concurrent_values(&server, "x", vec!["first", "second"]);
     }
 
     // multiple servers, multiple clients
@@ -186,30 +174,24 @@ mod tests {
         client3.write_entry(&mut server_a, KEY, "x (client3)");
         dbg!("{:?}", &server_a);
 
-        check_concurrent_values(
-            &server_b,
-            KEY,
-            vec!["v (client1)", "w (client2)"],
-            vec!["x (client3)"],
-        );
+        check_concurrent_values(&server_b, KEY, vec!["v (client1)", "w (client2)"]);
 
         client1.read_entry(KEY, &server_a);
         client1.write_entry(&mut server_a, KEY, "y (client1)");
         dbg!("{:?}", &server_a);
 
-        check_concurrent_values(&server_a, KEY, vec!["y (client1)"], vec!["x (client3)"]);
+        check_concurrent_values(&server_a, KEY, vec!["y (client1)"]);
 
         server_a.gossip(&server_b);
         check_concurrent_values(
             &server_a,
             KEY,
             vec!["y (client1)", "v (client1)", "w (client2)"],
-            vec![],
         );
 
         client2.read_entry(KEY, &server_b);
         client2.write_entry(&mut server_a, KEY, "z (client2)");
-        check_concurrent_values(&server_a, KEY, vec!["y (client1)", "z (client2)"], vec![]);
+        check_concurrent_values(&server_a, KEY, vec!["y (client1)", "z (client2)"]);
     }
 
     // Test cross-server synchronization with causal ordering
@@ -243,7 +225,7 @@ mod tests {
         client_a.write_entry(&mut server1, KEY, "A2");
 
         // Server1 should only have A2 (which dominates A1)
-        check_concurrent_values(&server1, KEY, vec!["A2"], vec!["A1"]);
+        check_concurrent_values(&server1, KEY, vec!["A2"]);
     }
 
     // Test network partition scenario with concurrent writes
@@ -269,10 +251,10 @@ mod tests {
         client3.write_entry(&mut server_west, KEY, "west_v1");
 
         // Both east writes should be concurrent
-        check_concurrent_values(&server_east, KEY, vec!["east_v1", "east_v2"], vec![]);
+        check_concurrent_values(&server_east, KEY, vec!["east_v1", "east_v2"]);
 
         // West should have its own value
-        check_concurrent_values(&server_west, KEY, vec!["west_v1"], vec![]);
+        check_concurrent_values(&server_west, KEY, vec!["west_v1"]);
 
         // Partition heals: client reads from both servers and reconciles
         let mut reconciler = Client::new();
@@ -287,12 +269,7 @@ mod tests {
         dbg!("{:?}", &server_east);
 
         // After reconciliation, all previous values should be dominated
-        check_concurrent_values(
-            &server_east,
-            KEY,
-            vec!["reconciled"],
-            vec!["east_v1", "east_v2", "west_v1"],
-        );
+        check_concurrent_values(&server_east, KEY, vec!["reconciled"]);
 
         //  check_concurrent_values(
         //      &server_west,
@@ -322,25 +299,25 @@ mod tests {
         client.write_entry(&mut server_b, KEY, "second_value");
 
         // Before gossip, servers have different values
-        check_concurrent_values(&server_a, KEY, vec!["first_value"], vec![]);
-        check_concurrent_values(&server_b, KEY, vec!["second_value"], vec![]);
+        check_concurrent_values(&server_a, KEY, vec!["first_value"]);
+        check_concurrent_values(&server_b, KEY, vec!["second_value"]);
         // Server_a gossips with server_b
         server_a.gossip(&server_b);
 
         // After gossip, server_a should only have second_value (which dominates first_value)
-        check_concurrent_values(&server_a, KEY, vec!["second_value"], vec!["first_value"]);
+        check_concurrent_values(&server_a, KEY, vec!["second_value"]);
 
         // Server_b gossips with server_a
         server_b.gossip(&server_a);
 
         // Both servers should have only the final version
-        check_concurrent_values(&server_b, KEY, vec!["second_value"], vec!["first_value"]);
+        check_concurrent_values(&server_b, KEY, vec!["second_value"]);
 
         // Check nothing changes on further gossip
         server_a.gossip(&server_b);
-        check_concurrent_values(&server_a, KEY, vec!["second_value"], vec!["first_value"]);
+        check_concurrent_values(&server_a, KEY, vec!["second_value"]);
         server_b.gossip(&server_a);
-        check_concurrent_values(&server_b, KEY, vec!["second_value"], vec!["first_value"]);
+        check_concurrent_values(&server_b, KEY, vec!["second_value"]);
     }
 
     #[test]
@@ -360,26 +337,26 @@ mod tests {
         // Both clients write concurrently to different servers
         client1.write_entry(&mut server_a, KEY, "value_from_a");
         client2.write_entry(&mut server_b, KEY, "value_from_b");
-        check_concurrent_values(&server_a, KEY, vec!["value_from_a"], vec![]);
-        check_concurrent_values(&server_b, KEY, vec!["value_from_b"], vec![]);
+        check_concurrent_values(&server_a, KEY, vec!["value_from_a"]);
+        check_concurrent_values(&server_b, KEY, vec!["value_from_b"]);
 
         // After gossip, both servers should recognize both values as concurrent
         server_a.gossip(&server_b);
         dbg!(&server_a);
 
-        check_concurrent_values(&server_a, KEY, vec!["value_from_a", "value_from_b"], vec![]);
+        check_concurrent_values(&server_a, KEY, vec!["value_from_a", "value_from_b"]);
 
         server_b.gossip(&server_a);
         dbg!(&server_b);
 
-        check_concurrent_values(&server_b, KEY, vec!["value_from_a", "value_from_b"], vec![]);
+        check_concurrent_values(&server_b, KEY, vec!["value_from_a", "value_from_b"]);
 
         client1.read_entry(KEY, &server_a);
         client1.write_entry(&mut server_a, KEY, "reconciled_value");
-        check_concurrent_values(&server_a, KEY, vec!["reconciled_value"], vec![]);
+        check_concurrent_values(&server_a, KEY, vec!["reconciled_value"]);
 
         server_b.gossip(&server_a);
-        check_concurrent_values(&server_b, KEY, vec!["reconciled_value"], vec![]);
+        check_concurrent_values(&server_b, KEY, vec!["reconciled_value"]);
     }
 
     #[test]
@@ -408,18 +385,8 @@ mod tests {
         server_a.gossip(&server_b);
         dbg!(&server_a);
 
-        check_concurrent_values(
-            &server_a,
-            KEY,
-            vec!["other value in b", "value sent to b"],
-            vec![],
-        );
-        check_concurrent_values(
-            &server_b,
-            KEY,
-            vec!["other value in b", "value sent to b"],
-            vec![],
-        );
+        check_concurrent_values(&server_a, KEY, vec!["other value in b", "value sent to b"]);
+        check_concurrent_values(&server_b, KEY, vec!["other value in b", "value sent to b"]);
     }
 
     #[test]
@@ -446,12 +413,7 @@ mod tests {
         client_1.write_entry(&mut server, KEY, "v5 from client 1");
         client_1.read_entry(KEY, &server);
 
-        check_concurrent_values(
-            &server,
-            KEY,
-            vec!["v5 from client 1", "v5 from client 1"],
-            vec![],
-        );
+        check_concurrent_values(&server, KEY, vec!["v5 from client 1", "v4 from client 2"]);
     }
 
     #[test]
@@ -469,6 +431,6 @@ mod tests {
 
         server.gossip(&server_clone);
         dbg!(&server);
-        check_concurrent_values(&server, KEY, vec!["v"], vec![]);
+        check_concurrent_values(&server, KEY, vec!["v"]);
     }
 }
