@@ -4,13 +4,13 @@ use crate::ServerId;
 use crate::common::{Dot, VerVec, Version};
 
 #[derive(Debug)]
-pub(crate) struct Siblings {
-    pub(crate) top_vector: VerVec,
-    pub(crate) entries: Vec<(Dot, String)>,
+struct Siblings {
+    top_vector: VerVec,
+    entries: Vec<(Dot, String)>,
 }
 
 impl Siblings {
-    pub(crate) fn new() -> Self {
+    fn new() -> Self {
         Siblings {
             // top_vector is the join of the dots and causal histories of all entries
             top_vector: VerVec::new(), // TODO: can this the join of causal histories? why do we need to also join dots?
@@ -18,19 +18,19 @@ impl Siblings {
         }
     }
 
-    pub(crate) fn discard(&mut self, version_context: &VerVec) {
+    fn discard(&mut self, version_context: &VerVec) {
         self.entries
             .retain(|(dot, _)| !version_context.knew_of_dot(dot));
         self.top_vector.update(version_context);
     }
 
-    pub(crate) fn add_entry(&mut self, dot: Dot, value: String) {
+    pub fn add_entry(&mut self, dot: Dot, value: String) {
         self.top_vector
             .strictly_update_server(&dot.server_id, dot.version);
         self.entries.push((dot, value));
     }
 
-    pub(crate) fn combine(&mut self, other: &Siblings) {
+    pub fn combine(&mut self, other: &Siblings) {
         dbg!(&self);
         dbg!(&other);
 
@@ -59,7 +59,7 @@ impl Siblings {
 pub struct Server {
     server_id: ServerId,
     latest_version: Version,
-    pub(crate) data: HashMap<String, Siblings>,
+    data: HashMap<String, Siblings>,
 }
 
 impl Server {

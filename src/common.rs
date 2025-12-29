@@ -13,27 +13,27 @@ impl fmt::Debug for Version {
 }
 
 impl Version {
-    pub(crate) fn increment(&mut self) {
+    pub fn increment(&mut self) {
         self.0 += 1;
     }
 
-    pub(crate) fn dominates(&self, other: &Version) -> bool {
+    pub(self) fn dominates(&self, other: &Version) -> bool {
         self.0 > other.0
     }
 
-    pub(crate) fn knew_of(&self, other: &Version) -> bool {
+    pub(self) fn knew_of(&self, other: &Version) -> bool {
         self.0 >= other.0
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Dot {
-    pub(crate) server_id: ServerId,
-    pub(crate) version: Version,
+    pub server_id: ServerId,
+    pub version: Version,
 }
 
 impl Dot {
-    pub(crate) fn new(server_id: ServerId, version: Version) -> Self {
+    pub fn new(server_id: ServerId, version: Version) -> Self {
         Dot { server_id, version }
     }
 }
@@ -66,7 +66,7 @@ impl VerVec {
         }
     }
 
-    pub(crate) fn get_server_ver(&self, server_id: &str) -> Version {
+    pub(crate) fn get_server_ver(&self, server_id: &ServerId) -> Version {
         *self.versions.get(server_id).unwrap_or(&Version(0))
     }
 
@@ -98,20 +98,17 @@ impl VerVec {
         }
     }
 
-    pub(crate) fn strictly_update_server(&mut self, server_id: &str, new_version: Version) {
+    pub(crate) fn strictly_update_server(&mut self, server_id: &ServerId, new_version: Version) {
         let self_version = self.get_server_ver(server_id);
         assert!(
             new_version.dominates(&self_version),
             "New version must strictly dominate the current version"
         );
-        self.versions.insert(server_id.to_string(), new_version);
+        self.versions.insert(server_id.clone(), new_version);
     }
 
-    pub(crate) fn increment(&mut self, server_id: &str) {
-        let version = self
-            .versions
-            .entry(server_id.to_string())
-            .or_insert(Version(0));
+    pub(crate) fn increment(&mut self, server_id: &ServerId) {
+        let version = self.versions.entry(server_id.clone()).or_insert(Version(0));
         version.increment();
     }
 }

@@ -4,7 +4,7 @@ use crate::ServerId;
 use crate::common::{Dot, VerVec, Version};
 
 #[derive(Debug, Clone)]
-pub struct Entry {
+struct Entry {
     ver_client_saw: VerVec,
     dot: Dot,
     value: String,
@@ -18,8 +18,9 @@ impl Entry {
     fn is_identical(&self, other: &Entry) -> bool {
         // Comparing dots should be sufficient to identify the same write
         // Each dot is globally unique
+        let identical = self.dot == other.dot;
 
-        if self.dot == other.dot {
+        if identical {
             assert!(
                 self.ver_client_saw.is_identical(&other.ver_client_saw),
                 "Entries with same dot have different ver_client_saw"
@@ -31,7 +32,7 @@ impl Entry {
             );
         }
 
-        self.dot == other.dot
+        identical
     }
 }
 
